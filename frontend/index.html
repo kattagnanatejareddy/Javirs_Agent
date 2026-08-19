@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Jarvis</title>
+<style>
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', sans-serif;
+    background: radial-gradient(circle at center, #12141c 0%, #05060a 100%);
+    color: #eee;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 30px;
+  }
+
+  h1 {
+    font-weight: 300;
+    letter-spacing: 4px;
+    color: #6cf3ff;
+    text-transform: uppercase;
+    font-size: 20px;
+    margin-bottom: 30px;
+  }
+
+  /* ---- The animated circle ---- */
+  #orb {
+    width: 140px;
+    height: 140px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #6cf3ff, #1b6fd6 60%, #0a2a5c 100%);
+    box-shadow: 0 0 30px rgba(108, 243, 255, 0.5);
+    transition: transform 0.3s ease, box-shadow 0.3s ease;
+  }
+
+  #orb.idle {
+    animation: breathe 3s ease-in-out infinite;
+  }
+
+  #orb.listening {
+    animation: pulseFast 0.8s ease-in-out infinite;
+    box-shadow: 0 0 55px rgba(108, 243, 255, 0.9);
+  }
+
+  #orb.speaking {
+    animation: pulseFast 0.5s ease-in-out infinite;
+    box-shadow: 0 0 55px rgba(255, 200, 108, 0.9);
+    background: radial-gradient(circle at 35% 35%, #ffd66c, #d68a1b 60%, #5c360a 100%);
+  }
+
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.08); }
+  }
+
+  @keyframes pulseFast {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.18); }
+  }
+
+  #status {
+    margin-top: 16px;
+    color: #888;
+    font-size: 13px;
+    letter-spacing: 1px;
+  }
+
+  #chat {
+    width: 100%;
+    max-width: 600px;
+    margin-top: 30px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 14px;
+    padding: 16px;
+    max-height: 45vh;
+    overflow-y: auto;
+  }
+
+  .msg { margin: 10px 0; padding: 10px 14px; border-radius: 10px; max-width: 80%; line-height: 1.4; font-size: 14px; }
+  .user { background: #1b6fd6; margin-left: auto; text-align: right; }
+  .assistant { background: rgba(255,255,255,0.07); }
+
+  #controls {
+    margin-top: 20px;
+    display: flex;
+    gap: 10px;
+  }
+
+  #textInput {
+    padding: 10px 14px;
+    border-radius: 20px;
+    border: 1px solid rgba(255,255,255,0.15);
+    background: rgba(255,255,255,0.05);
+    color: #eee;
+    width: 280px;
+  }
+
+  #sendBtn, #wakeBtn {
+    padding: 10px 18px;
+    border-radius: 20px;
+    border: none;
+    background: #1b6fd6;
+    color: white;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+<h1>Jarvis</h1>
+<div id="orb" class="idle"></div>
+<div id="status">Click "Enable Voice" once, then just say "Hey Jarvis"</div>
+
+<div id="chat"></div>
+
+<div id="controls">
+  <input id="textInput" type="text" placeholder="...or type a message" />
+  <button id="sendBtn">Send</button>
+  <button id="wakeBtn">Enable Voice</button>
+</div>
+
+<script>
+  const chatDiv = document.getElementById("chat");
+  const textInput = document.getElementById("textInput");
+  const sendBtn = document.getElementById("sendBtn");
+  const wakeBtn = document.getElementById("wakeBtn");
+  const orb = document.getElementById("orb");
+  const statusDiv = document.getElementById("status");
+
+  let history = [];
+
+  function setOrbState(state) {
+    orb.className = state; // "idle", "listening", or "speaking"
+  }
+
+  function addMessage(role, text) {
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    chatDiv.appendChild(div);
+    chatDiv.scrollTop = chatDiv.scrollHeight;
+  }
+
+  async function sendMessage(text) {
+    if (!text.trim()) return;
+    addMessage("user", text);
+    statusDiv.textContent = "Thinking...";
+
+    const response = await fetch("http://localhost:8000/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text, history: history })
+    });
+
+    const data = await response.json();
+    addMessage("assistant", data.reply);
+
+    history.push({ role: "user", content: text });
+    history.push({ role: "assistant", content: data.reply });
+
+    setOrbState("speaking");
+    statusDiv.textContent = "Speaking...";
+    const utterance = new SpeechSynthesisUtterance(data.reply);
+    utterance.onend = () => {
+      setOrbState("idle");
+      statusDiv.textContent = "Say \"Hey Jarvis\" to talk";
+    };
+    window.speechSynthesis.speak(utterance);
+  }
+
+  sendBtn.addEventListener("click", () => {
+    sendMessage(textInput.value);
+    textInput.value = "";
+  });
+
+  textInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      sendMessage(textInput.value);
+      textInput.value = "";
+    }
+  });
+  // ---- Wake word listening ----
+const SpeechRecognition =
+  window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let wakeRecognition = null;
+let commandRecognition = null;
+let voiceEnabled = false;
+let isProcessingCommand = false;
+let isListeningForCommand = false;
+let wakeStarting = false;
+// ===============================
+// START WAKE LISTENING
+// ===============================
+function startWakeListening() {
+  if (!voiceEnabled) return;
+  if (isProcessingCommand) return;
+  if (isListeningForCommand) return;
+  if (wakeStarting) return;
+
+  wakeStarting = true;
+
+  // Stop old recognizer if it exists
+  if (wakeRecognition) {
+    try {
+      wakeRecognition.onend = null;
+      wakeRecognition.onerror = null;
+      wakeRecognition.onresult = null;
+      wakeRecognition.abort();
+    } catch (e) {}
+
+    wakeRecognition = null;
+  }
+
+  const recognition = new SpeechRecognition();
+  wakeRecognition = recognition;
+
+  recognition.lang = "en-US";
+  recognition.continuous = false;
+  recognition.interimResults = false;
+
+  recognition.onresult = (event) => {
+    const said = event.results[0][0].transcript
+      .toLowerCase()
+      .replace(/[.,!?]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!said) return;
+
+    console.log("Wake listener heard:", said);
+
+    const wakeDetected =
+      said.includes("hey jarvis") ||
+      said.includes("hey javis") ||
+      said.includes("hey jervis");
+
+    if (wakeDetected) {
+      console.log("Wake word detected!");
+
+      isProcessingCommand = true;
+      isListeningForCommand = true;
+
+      try {
+        recognition.stop();
+      } catch (e) {}
+
+      setTimeout(() => {
+        listenForCommand();
+      }, 300);
+    }
+  };
+
+  recognition.onerror = (event) => {
+    // "aborted" is expected when we intentionally stop recognition
+    if (event.error === "aborted") {
+      return;
+    }
+
+    console.log("Wake recognition error:", event.error);
+  };
+
+  recognition.onend = () => {
+    console.log(
+      "Wake recognition ended | voice:",
+      voiceEnabled,
+      "| processing:",
+      isProcessingCommand,
+      "| command:",
+      isListeningForCommand
+    );
+
+    if (wakeRecognition === recognition) {
+      wakeRecognition = null;
+    }
+
+    wakeStarting = false;
+
+    // Do NOT restart if command mode has started
+    if (isProcessingCommand || isListeningForCommand) {
+      return;
+    }
+
+    if (voiceEnabled) {
+      setTimeout(() => {
+        startWakeListening();
+      }, 500);
+    }
+  };
+
+  try {
+    recognition.start();
+    console.log("Wake listener started");
+  } catch (error) {
+    console.log("Wake listener start error:", error);
+
+    wakeStarting = false;
+
+    if (wakeRecognition === recognition) {
+      wakeRecognition = null;
+    }
+  }
+}
+
+
+// ===============================
+// LISTEN FOR COMMAND
+// ===============================
+function listenForCommand() {
+  if (!voiceEnabled) return;
+
+  setOrbState("listening");
+  statusDiv.textContent = "Listening...";
+
+  if (commandRecognition) {
+    try {
+      commandRecognition.abort();
+    } catch (e) {}
+  }
+
+  commandRecognition = new SpeechRecognition();
+
+  commandRecognition.lang = "en-US";
+  commandRecognition.continuous = false;
+  commandRecognition.interimResults = false;
+
+  let commandReceived = false;
+
+  commandRecognition.onresult = (event) => {
+    const text = event.results[0][0].transcript.trim();
+
+    if (!text) return;
+
+    console.log("Heard command:", text);
+
+    commandReceived = true;
+
+    sendMessage(text);
+  };
+
+  commandRecognition.onerror = (event) => {
+    console.log("Command recognition error:", event.error);
+
+    if (event.error === "aborted") {
+      return;
+    }
+
+    isProcessingCommand = false;
+    isListeningForCommand = false;
+
+    setOrbState("idle");
+    statusDiv.textContent =
+      'Didn\'t catch that. Say "Hey Jarvis" again.';
+
+    setTimeout(() => {
+      startWakeListening();
+    }, 500);
+  };
+
+  commandRecognition.onend = () => {
+    console.log(
+      "Command recognition ended | received:",
+      commandReceived
+    );
+
+    isProcessingCommand = false;
+    isListeningForCommand = false;
+
+    if (voiceEnabled) {
+      setTimeout(() => {
+        startWakeListening();
+      }, 500);
+    }
+  };
+
+  try {
+    commandRecognition.start();
+    console.log("Command listener started");
+  } catch (error) {
+    console.log("Command listener start error:", error);
+
+    isProcessingCommand = false;
+    isListeningForCommand = false;
+
+    setTimeout(() => {
+      startWakeListening();
+    }, 500);
+  }
+}
+
+
+// ===============================
+// VOICE BUTTON
+// ===============================
+wakeBtn.addEventListener("click", () => {
+  voiceEnabled = true;
+
+  wakeBtn.textContent = "Voice Enabled ✓";
+  wakeBtn.disabled = true;
+
+  statusDiv.textContent = 'Say "Hey Jarvis" to talk';
+
+  startWakeListening();
+});
+</script>
+
+</body>
+</html>
